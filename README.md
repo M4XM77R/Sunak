@@ -354,7 +354,7 @@ You set everything important in the interface (Settings). Optionally via environ
 
 **Log:** Sunak writes what it does to the terminal it was started from and to the file `~/.sunak/logs/sunak.log` (in the data folder, readable only by you). Every line has a time, a level and an area, for example `13:11:54 INFO    http     POST /api/chat 200 3.4s`. Logged are start and stop, requests that change something (method, path, status, duration; errors as WARNING or ERROR), the queue ("busy, the request waits"), image jobs, update checks and errors with their cause. **Never** in it: chats, prompts, answers, mails, file contents, passwords, API keys or query texts (not even with `SUNAK_DEBUG`). The file is limited to **50 MB**: five files (`sunak.log`, `sunak.log.1` to `.4`) of at most 10 MB each, the oldest is overwritten. `sunak logs` shows the location and the end of the file.
 
-**Where is my data?** In `~/.sunak` (SQLite file `sunak.db`, pictures in `images/`, further profiles in `profiles/`), with Docker in the `data/` folder. The program itself is in `~/.sunak/app` on Linux and macOS, and in `%LOCALAPPDATA%\sunak\app` on Windows.
+**Where is my data?** In `~/.sunak` (SQLite file `sunak.db`, pictures in `images/`, further profiles in `profiles/`), with Docker in the `data/` folder. On Linux and macOS Sunak makes the data folder and the database files readable only by your user account (with Docker the container runs as root, so back up `data/` with `sudo`). The program itself is in `~/.sunak/app` on Linux and macOS, and in `%LOCALAPPDATA%\sunak\app` on Windows.
 
 ### Installer options
 

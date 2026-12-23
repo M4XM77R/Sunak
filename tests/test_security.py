@@ -344,5 +344,56 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(check_password("x", hash_password("x")))
 
 
+class PrivateFilesTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "modes do not apply on Windows")
+    def test_data_folder_and_database_are_private(self):
+        from sunak.db import DB
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "data")
+            os.mkdir(folder, 0o755)
+            path = os.path.join(folder, "sunak.db")
+            open(path, "w").close()
+            os.chmod(path, 0o644)  # an older installation
+            db = DB(path)
+            db.set_setting("k", "v")
+            self.assertEqual(os.stat(folder).st_mode & 0o077, 0)
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(path + suffix):
+                    self.assertEqual(os.stat(path + suffix).st_mode & 0o077, 0, suffix)
+            db.conn.close()
+
+    @unittest.skipIf(os.name == "nt", "modes do not apply on Windows")
+    def test_shared_folder_is_left_alone_but_the_database_is_private(self):
+        from sunak.db import DB
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o1777)  # like /tmp
+            db = DB(os.path.join(tmp, "sunak.db"))
+            self.assertEqual(os.stat(tmp).st_mode & 0o7777, 0o1777)
+            self.assertEqual(os.stat(os.path.join(tmp, "sunak.db")).st_mode & 0o077, 0)
+            db.conn.close()
+
+    @unittest.skipIf(os.name == "nt", "modes do not apply on Windows")
+    def test_foreign_owner_is_left_alone(self):
+        from sunak.db import make_private
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            with mock.patch("os.geteuid", return_value=os.stat(tmp).st_uid + 1):
+                make_private(tmp)
+            self.assertEqual(os.stat(tmp).st_mode & 0o777, 0o755)
+
+    @unittest.skipIf(os.name == "nt", "modes do not apply on Windows")
+    def test_home_folder_behind_a_link_is_left_alone(self):
+        from sunak.db import DB
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.mkdir(home, 0o755)
+            link = os.path.join(tmp, "link")
+            os.symlink(home, link)
+            with mock.patch("pathlib.Path.home", return_value=__import__("pathlib").Path(home)):
+                db = DB(os.path.join(link, "sunak.db"))
+            self.assertEqual(os.stat(home).st_mode & 0o777, 0o755)
+            db.conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()
