@@ -4,6 +4,16 @@ All changes to Sunak, newest version first. Sunak shows the entries between your
 
 Format: one section per version, `## [a.b.c] – YYYY-MM-DD`, followed by short points under **Added**, **Changed**, **Fixed** or **Removed**. Every change to Sunak gets a new version and an entry here.
 
+## [1.5.3] – 2026-12-23
+
+### Added
+- Setting **Allow calendar addresses in the local network** (Settings → Calendars, admins only, off by default) for a CalDAV server at home.
+
+### Changed
+- Calendar addresses (CalDAV and ICS subscriptions) must now be public internet addresses, also after a redirect, unless the setting above (or `SUNAK_ALLOW_PRIVATE_FETCH=1`) allows the local network. If your calendar server is in your own network, tick the setting once after updating.
+- The login of a calendar account is sent only to the server you entered and to other hosts of the same known provider (iCloud, Google, Fastmail), never over http after a redirect from https. Before, any two hosts with the same last two name parts counted as one.
+- Calendar error messages show the HTTP status and the host, no longer text from the server's answer or from the connection error.
+
 ## [1.5.2] – 2026-12-23
 
 ### Changed

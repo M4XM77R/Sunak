@@ -15,6 +15,8 @@ import http.client
 import json
 import re
 import secrets
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -22,7 +24,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-from . import providers
+from . import netguard, providers
 
 try:
     import zoneinfo
@@ -785,24 +787,92 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 _PROXY = urllib.request.build_opener(_NoRedirect)
 
+# Whether calendar addresses in the local network may be used (setting `calendar_allow_local`, set by the
+# server; SUNAK_ALLOW_PRIVATE_FETCH=1 also allows it). By default only public addresses are contacted, so a
+# calendar address cannot make Sunak talk to this computer, the router or a cloud metadata service.
+LOCAL_ALLOWED = lambda: False  # noqa: E731
 
-def _base_domain(host):
-    return ".".join((host or "").lower().split(".")[-2:])
+# Providers that answer from several host names; the login may follow a redirect between hosts of one entry.
+TRUSTED_DOMAINS = ("icloud.com", "me.com", "google.com", "googleapis.com", "fastmail.com")
+
+
+def _local_ok():
+    return netguard.allow_private() or bool(LOCAL_ALLOWED())
+
+
+def _trusted_domain(host):
+    host = (host or "").lower()
+    return next((d for d in TRUSTED_DOMAINS if host == d or host.endswith("." + d)), "")
+
+
+def same_party(a, b):
+    """True when the login for host `a` may also be sent to host `b`: the very same host, or two hosts of one
+    known provider (p23-caldav.icloud.com after caldav.icloud.com). Not a guess from the last two labels
+    (that would treat evil.co.uk and cal.co.uk, or 10.0.0.5 and 192.168.0.5, as one party)."""
+    a, b = (a or "").lower(), (b or "").lower()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    d = _trusted_domain(a)
+    return bool(d) and d == _trusted_domain(b)
+
+
+def _check_hop(url, previous=None):
+    """Refuse a redirect from https to http and an address in a private network (unless allowed)."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise CalendarError("The calendar address must start with http:// or https://")
+    if previous and urllib.parse.urlsplit(previous).scheme == "https" and parts.scheme != "https":
+        raise CalendarError("The calendar server redirected from https to http; that is not followed")
+    if not _local_ok():
+        try:
+            netguard.check_url(url)
+        except netguard.BlockedAddress:
+            raise CalendarError("This calendar address points into a private network. Only an admin can allow that "
+                                "(Settings, Calendars)") from None
+
+
+def _join_trusted(base, href):
+    """`href` resolved against `base`; CalendarError when the server names another party (the login must not
+    follow it)."""
+    url = urllib.parse.urljoin(base, href)
+    if not same_party(urllib.parse.urlsplit(base).hostname, urllib.parse.urlsplit(url).hostname):
+        raise CalendarError("The calendar server pointed to another server; that is not followed")
+    return url
+
+
+def _reason(e):
+    """A short, harmless reason for a failed connection: no text from the answer, nothing that maps the network."""
+    r = getattr(e, "reason", e)
+    if isinstance(r, socket.gaierror):
+        return "the name is not known"
+    if isinstance(r, ssl.SSLError):
+        return "TLS problem (certificate)"
+    if isinstance(r, (socket.timeout, TimeoutError)):
+        return "no answer in time"
+    return "no connection"
 
 
 def request(method, url, user="", password="", body=None, headers=None, depth=None):
-    """(status, headers, body bytes, final url). Redirects are followed; the login only goes along
-    within the same domain (iCloud answers from p23-caldav.icloud.com). Raises CalendarError."""
+    """(status, headers, body bytes, final url). Redirects are followed by hand; the login goes only to the
+    first host and to hosts of the same provider (iCloud answers from p23-caldav.icloud.com), and never
+    over http after https. Addresses in private networks are refused unless allowed. Raises CalendarError."""
     first_host = urllib.parse.urlparse(url).hostname
+    previous = None
     for _ in range(6):
+        _check_hop(url, previous)
         h = {"User-Agent": "sunak", **(headers or {})}
         if depth is not None:
             h["Depth"] = str(depth)
         host = urllib.parse.urlparse(url).hostname
-        if user and _base_domain(host) == _base_domain(first_host):
+        if user and same_party(first_host, host):
             h["Authorization"] = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         req = urllib.request.Request(url, data=body, method=method, headers=h)
-        opener = _DIRECT if providers._is_local(url) else _PROXY
+        if _local_ok():
+            opener = _DIRECT if providers._is_local(url) else _PROXY
+        else:
+            opener = netguard._PROXIED if netguard._proxied(url) else netguard._DIRECT  # connects to the checked address
         try:
             with opener.open(req, timeout=TIMEOUT) as r:
                 data = r.read(MAX_BYTES + 1)
@@ -811,11 +881,11 @@ def request(method, url, user="", password="", body=None, headers=None, depth=No
                 return r.status, r.headers, data, url
         except urllib.error.HTTPError as e:
             if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+                previous = url
                 url = urllib.parse.urljoin(url, e.headers["Location"])
                 if e.code == 303:
                     method, body = "GET", None
                 continue
-            detail = e.read(2000).decode("utf-8", "replace")
             if e.code == 401:
                 raise CalendarError("The calendar server did not accept the user name or password") from None
             if e.code == 412:
@@ -824,9 +894,12 @@ def request(method, url, user="", password="", body=None, headers=None, depth=No
                 return e.code, e.headers, b"", url  # already gone
             if e.code == 404 and method in ("GET", "PROPFIND", "REPORT"):
                 raise CalendarError(f"Nothing found at {url} (HTTP 404)") from None
-            raise CalendarError(f"Calendar server: HTTP {e.code} {re.sub(r'<[^>]+>', ' ', detail)[:200].strip()}".strip()) from None
+            raise CalendarError(f"Calendar server {urllib.parse.urlparse(url).netloc}: HTTP {e.code}") from None  # never the answer's text
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-            raise CalendarError(f"Cannot reach {urllib.parse.urlparse(url).netloc}: {getattr(e, 'reason', e)}") from None
+            if isinstance(getattr(e, "reason", None), netguard.BlockedAddress) or isinstance(e, netguard.BlockedAddress):
+                raise CalendarError("This calendar address points into a private network. Only an admin can allow that "
+                                    "(Settings, Calendars)") from None
+            raise CalendarError(f"Cannot reach {urllib.parse.urlparse(url).netloc}: {_reason(e)}") from None
     raise CalendarError("Too many redirects")
 
 
@@ -862,7 +935,10 @@ def _responses(root, base):
             for prop in ps.findall("d:prop", NS):
                 for child in prop:
                     props[child.tag] = child
-        out.append((urllib.parse.urljoin(base, href), props))
+        try:
+            out.append((_join_trusted(base, href), props))
+        except CalendarError:
+            continue  # an entry on another server: the login does not go there
     return out
 
 
@@ -896,11 +972,11 @@ def discover(url, user, password):
         home = home or _href_of(props.get(f"{{{NS['c']}}}calendar-home-set"))
         principal = _href_of(props.get(f"{{{NS['d']}}}current-user-principal"))
         if not home and principal:
-            proot, pfinal = _propfind(urllib.parse.urljoin(final, principal), user, password, "<c:calendar-home-set/>", 0)
+            proot, pfinal = _propfind(_join_trusted(final, principal), user, password, "<c:calendar-home-set/>", 0)
             for _, pprops in _responses(proot, pfinal):
                 home = home or _href_of(pprops.get(f"{{{NS['c']}}}calendar-home-set"))
             final = pfinal
-    home_url = urllib.parse.urljoin(final, home) if home else final
+    home_url = _join_trusted(final, home) if home else final
     croot, cfinal = _propfind(home_url, user, password,
                               "<d:displayname/><d:resourcetype/><a:calendar-color/><c:supported-calendar-component-set/>", 1)
     cals = []

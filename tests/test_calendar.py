@@ -2,7 +2,9 @@
 redirect, events, ETags), ICS subscriptions, Sunak's own calendar and reading events out of text."""
 
 import base64
+import contextlib
 import datetime as dt
+import io
 import json
 import os
 import tempfile
@@ -10,6 +12,8 @@ import threading
 import unittest
 import urllib.error
 import urllib.parse
+import xml.etree.ElementTree as ET
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from sunak import cal
@@ -325,7 +329,8 @@ class CalendarServerTest(unittest.TestCase):
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.app = cls.srv.RequestHandlerClass.app
         cls.base = f"http://127.0.0.1:{cls.srv.server_address[1]}"
-        cls.call("PUT", "/api/settings", {"providers": [{"id": "ollama", "name": "Ollama", "type": "ollama", "base_url": cls.dav_url}]})
+        cls.call("PUT", "/api/settings", {"providers": [{"id": "ollama", "name": "Ollama", "type": "ollama", "base_url": cls.dav_url}],
+                                          "calendar_allow_local": True})  # the test server is on this computer
 
     @classmethod
     def tearDownClass(cls):
@@ -467,6 +472,118 @@ class CalendarServerTest(unittest.TestCase):
         self.assertEqual(res, {"summary": "Zahnarzt", "start": "2026-10-13T10:00", "end": "2026-10-13T11:00", "all_day": False,
                                "location": "Praxis", "description": ""})
         self.assertEqual(self.error("POST", "/api/calendar/parse", {"text": " ", "now": "2026-10-06T09:00:00+02:00"})[0], 400)
+
+
+class _Opener:
+    """Stands in for the network: answers each call with the next prepared result and records the requests."""
+    def __init__(self, *answers):
+        self.answers, self.requests = list(answers), []
+
+    def open(self, req, timeout=None):
+        self.requests.append(req)
+        a = self.answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+
+class _Answer:
+    status, headers = 200, {}
+
+    def __init__(self, body=b"ok"):
+        self.body = body
+
+    def read(self, n=-1):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _redirect(url, to, code=302):
+    return urllib.error.HTTPError(url, code, "", {"Location": to}, None)
+
+
+class CalendarNetworkTest(unittest.TestCase):
+    """Calendar addresses: no private networks unless allowed, and the login only goes where it belongs."""
+
+    def fake(self, *answers):
+        op = _Opener(*answers)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(cal.netguard, "_DIRECT", op))
+        stack.enter_context(mock.patch.object(cal.netguard, "_PROXIED", op))
+        stack.enter_context(mock.patch.object(cal.netguard, "_proxied", return_value=False))
+        stack.enter_context(mock.patch.object(cal.netguard, "check_url", return_value=None))  # no DNS in the tests
+        stack.enter_context(mock.patch.object(cal, "LOCAL_ALLOWED", lambda: False))
+        self.addCleanup(stack.close)
+        return op
+
+    def test_private_addresses_are_refused(self):
+        with mock.patch.object(cal, "LOCAL_ALLOWED", lambda: False), mock.patch.dict(os.environ, {"SUNAK_ALLOW_PRIVATE_FETCH": ""}):
+            for url in ("http://127.0.0.1:11434/x.ics", "http://169.254.169.254/latest/meta-data/", "http://localhost/x.ics",
+                        "http://192.168.1.1/", "http://[::1]/"):
+                with self.assertRaises(cal.CalendarError, msg=url) as cm:
+                    cal.request("GET", url)
+                self.assertIn("private network", str(cm.exception))
+
+    def test_private_address_allowed_by_the_setting(self):
+        with mock.patch.object(cal, "LOCAL_ALLOWED", lambda: True), mock.patch.object(cal, "_DIRECT", _Opener(_Answer(b"data"))):
+            self.assertEqual(cal.request("GET", "http://127.0.0.1:5232/x.ics")[2], b"data")
+
+    def test_redirect_into_the_private_network_is_refused(self):
+        real = cal.netguard.check_url
+
+        def check(url, resolve=None):
+            return real(url, lambda host, port, **kw: [(2, 1, 6, "", ("93.184.216.34" if host == "calendar.example" else "127.0.0.1", port))])
+        op = _Opener(_redirect("https://calendar.example/a", "https://internal.example/x"), _Answer())
+        with mock.patch.object(cal.netguard, "check_url", check), mock.patch.object(cal.netguard, "_DIRECT", op), \
+                mock.patch.object(cal.netguard, "_proxied", return_value=False), mock.patch.object(cal, "LOCAL_ALLOWED", lambda: False), \
+                mock.patch.dict(os.environ, {"SUNAK_ALLOW_PRIVATE_FETCH": ""}):
+            with self.assertRaises(cal.CalendarError) as cm:
+                cal.request("GET", "https://calendar.example/a")
+        self.assertIn("private network", str(cm.exception))
+        self.assertEqual(len(op.requests), 1)
+
+    def test_error_text_of_the_server_is_not_passed_on(self):
+        body = io.BytesIO(b"<html>geheim</html>")
+        op = self.fake(urllib.error.HTTPError("https://c.example/", 500, "", {}, body))
+        with self.assertRaises(cal.CalendarError) as cm:
+            cal.request("GET", "https://c.example/")
+        self.assertNotIn("geheim", str(cm.exception))
+        self.assertIn("HTTP 500", str(cm.exception))
+        self.fake(urllib.error.URLError(OSError("secret detail from 10.0.0.5")))
+        with self.assertRaises(cal.CalendarError) as cm:
+            cal.request("GET", "https://c.example/")
+        self.assertNotIn("secret", str(cm.exception))
+
+    def auth_headers(self, start, to, user="u"):
+        op = self.fake(_redirect(start, to), _Answer())
+        cal.request("GET", start, user, "pw")
+        return [r.get_header("Authorization") for r in op.requests]
+
+    def test_login_follows_only_the_same_party(self):
+        self.assertEqual(self.auth_headers("https://a.co.uk/x", "https://b.co.uk/x")[1], None)
+        self.assertEqual(self.auth_headers("https://10.0.0.5/x", "https://192.168.0.5/x")[1], None)
+        self.assertEqual(self.auth_headers("https://x.github.io/x", "https://y.github.io/x")[1], None)
+        both = self.auth_headers("https://caldav.icloud.com/", "https://p23-caldav.icloud.com/x")
+        self.assertTrue(both[0] and both[1])
+        same = self.auth_headers("https://dav.example/", "https://dav.example/other")
+        self.assertTrue(same[0] and same[1])
+
+    def test_https_to_http_redirect_is_refused(self):
+        op = self.fake(_redirect("https://x.example/", "http://x.example/"), _Answer())
+        with self.assertRaises(cal.CalendarError) as cm:
+            cal.request("GET", "https://x.example/", "u", "pw")
+        self.assertIn("https to http", str(cm.exception))
+        self.assertEqual(len(op.requests), 1)
+
+    def test_server_named_hrefs_stay_with_the_party(self):
+        root = ET.fromstring('<d:multistatus xmlns:d="DAV:"><d:response><d:href>https://evil.example/cal/</d:href></d:response>'
+                             '<d:response><d:href>/cal/ok/</d:href></d:response></d:multistatus>')
+        self.assertEqual([h for h, _ in cal._responses(root, "https://dav.example/")], ["https://dav.example/cal/ok/"])
 
 
 if __name__ == "__main__":

@@ -3429,6 +3429,7 @@ function renderSettings() {
   $('#ntfyTopic').value = s.ntfy_topic;
   renderMailDesktop();
   $('#checkUpdates').checked = s.check_updates;
+  $('#calAllowLocal').checked = !!s.calendar_allow_local;
   $('#reportMode').value = s.error_reports || 'off';
   if (isAdmin()) loadReports();
   $('#speechInput').value = s.speech_input;
@@ -3587,7 +3588,7 @@ $('#saveSettings').onclick = async () => {
     // installation settings only from admin profiles (the server refuses them from others)
     const install = !isAdmin() ? {} : {
       ...(mcpChanged ? { mcp_servers: draftMcp.map(mcpBody) } : {}),
-      providers: draftProviders.filter((p) => p.base_url.trim()), check_updates: $('#checkUpdates').checked,
+      providers: draftProviders.filter((p) => p.base_url.trim()), check_updates: $('#checkUpdates').checked, calendar_allow_local: $('#calAllowLocal').checked,
       error_reports: $('#reportMode').value, ntfy_url: $('#ntfyUrl').value,
       speech_input: $('#speechInput').value, whisper_url: $('#whisperUrl').value, whisper_model: $('#whisperModel').value,
       ai_image_detect: $('#aiImageDetect').checked,
