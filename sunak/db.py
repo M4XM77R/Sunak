@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 import uuid
@@ -98,15 +99,19 @@ def new_id():
 
 
 def make_private(path):
-    """Take group and other access away from a file or folder (mode `rwx------` for a folder, `rw-------` for
-    a file). Best effort: it does nothing on Windows (the user profile already protects the folder), on a
-    path the user does not own (a shared Docker volume) or when the file system has no modes."""
+    """Take group and other access away from a file or folder of your own (mode `rwx------` for a folder,
+    `rw-------` for a file). Best effort: it does nothing on Windows (the user profile already protects the
+    folder), on a path that belongs to someone else, on a folder that is shared (sticky bit, like /tmp, or
+    writable for everyone) or when the file system has no modes."""
     if os.name == "nt":
         return
     try:
-        mode = os.stat(path).st_mode
-        if mode & 0o077:
-            os.chmod(path, mode & ~0o077)
+        st = os.stat(path)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077 == 0:
+            return
+        if stat.S_ISDIR(st.st_mode) and (st.st_mode & stat.S_ISVTX or st.st_mode & stat.S_IWOTH):
+            return
+        os.chmod(path, st.st_mode & ~0o077)
     except OSError:
         pass
 
@@ -116,8 +121,8 @@ class DB:
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
-        folder = Path(os.path.abspath(path)).parent
-        home = Path.home()
+        folder = Path(os.path.realpath(path)).parent
+        home = Path(os.path.realpath(Path.home()))
         if folder != home and folder not in home.parents:  # never the home folder itself (SUNAK_DATA=~ by mistake)
             make_private(folder)  # closed before the file exists: no window
         self.conn = sqlite3.connect(path, check_same_thread=False)
