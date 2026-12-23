@@ -66,6 +66,7 @@ DEFAULT_SETTINGS = {
     "error_reports": "off",  # unexpected errors as GitHub issues (reports.py): "off", "ask" (the user sends each one), "auto"
     "mail_notify": True,     # 📬 look for new mail every few minutes while Sunak is open, and say so
     "reminders": False,      # 🔔 calendar reminders (reminders.py): pages show them, ntfy sends them as push messages
+    "calendar_allow_local": False,  # calendar addresses in the local network (a CalDAV server at home); of the installation, only admins set it
     "ntfy_url": "",          # ntfy server for the push messages ("" = https://ntfy.sh); of the installation, only admins set it
     "ntfy_topic": "",        # the topic the phone subscribes to ("" = no push messages); it is the only secret of a public topic
     "intro_seen": False,     # the introduction (first start of a profile, Settings → Introduction) was shown or skipped
@@ -77,7 +78,7 @@ INT_PREFS = {"max_output_tokens": (0, 1000000),
 # Settings of the whole installation (only admin profiles change them); all other prefs are per profile.
 GLOBAL_PREFS = {"check_updates", "speech_input", "whisper_url", "whisper_model",
                 "image_gen", "image_gen_url", "image_gen_model", "image_gen_size", "image_gen_steps", "error_reports", "ai_image_detect",
-                "ntfy_url"}
+                "ntfy_url", "calendar_allow_local"}
 GLOBAL_KEYS = GLOBAL_PREFS | {"providers", "mcp_servers", "password"}
 MAX_PROFILES = 20
 
@@ -260,6 +261,7 @@ class App:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db = self.main = DB(str(self.data_dir / "sunak.db"))
         self.root, self.profile, self.user_dir = self, "default", self.data_dir
+        cal.LOCAL_ALLOWED = lambda: bool(self.main.get_setting("prefs", {}).get("calendar_allow_local"))
         self._profile_dbs, self._profiles_lock = {}, threading.Lock()
         # wrong passwords and PINs: per client address (strict) and per account (loose, against many addresses)
         self.ip_limit, self.account_limit = netguard.LoginLimiter(free=5), netguard.LoginLimiter(free=20, base=15)
