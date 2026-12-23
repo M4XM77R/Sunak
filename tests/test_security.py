@@ -344,5 +344,24 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(check_password("x", hash_password("x")))
 
 
+class PrivateFilesTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "modes do not apply on Windows")
+    def test_data_folder_and_database_are_private(self):
+        from sunak.db import DB
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "data")
+            os.mkdir(folder, 0o755)
+            path = os.path.join(folder, "sunak.db")
+            open(path, "w").close()
+            os.chmod(path, 0o644)  # an older installation
+            db = DB(path)
+            db.set_setting("k", "v")
+            self.assertEqual(os.stat(folder).st_mode & 0o077, 0)
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(path + suffix):
+                    self.assertEqual(os.stat(path + suffix).st_mode & 0o077, 0, suffix)
+            db.conn.close()
+
+
 if __name__ == "__main__":
     unittest.main()

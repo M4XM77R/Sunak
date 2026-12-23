@@ -4,6 +4,11 @@ All changes to Sunak, newest version first. Sunak shows the entries between your
 
 Format: one section per version, `## [a.b.c] – YYYY-MM-DD`, followed by short points under **Added**, **Changed**, **Fixed** or **Removed**. Every change to Sunak gets a new version and an entry here.
 
+## [1.5.2] – 2026-12-23
+
+### Changed
+- The data folder and the database files (`sunak.db` with its `-wal` and `-shm` files, also those of other profiles) are now readable only by your own user account on Linux and macOS. Other accounts on the same computer can no longer read your chats, API keys or mail settings from the files. Existing installations are tightened on the next start. Nothing changes on Windows (the user profile already protects the folder) or on a folder you do not own, such as a shared Docker volume.
+
 ## [1.5.1] – 2026-10-12
 
 ### Fixed
