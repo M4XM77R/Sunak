@@ -1,11 +1,14 @@
 """SQLite storage. One file, created on first start."""
 
 import json
+import os
 import re
 import sqlite3
+import stat
 import threading
 import time
 import uuid
+from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -95,16 +98,40 @@ def new_id():
     return uuid.uuid4().hex[:16]
 
 
+def make_private(path):
+    """Take group and other access away from a file or folder of your own (mode `rwx------` for a folder,
+    `rw-------` for a file). Best effort: it does nothing on Windows (the user profile already protects the
+    folder), on a path that belongs to someone else, on a folder that is shared (sticky bit, like /tmp, or
+    writable for everyone) or when the file system has no modes."""
+    if os.name == "nt":
+        return
+    try:
+        st = os.stat(path)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077 == 0:
+            return
+        if stat.S_ISDIR(st.st_mode) and (st.st_mode & stat.S_ISVTX or st.st_mode & stat.S_IWOTH):
+            return
+        os.chmod(path, st.st_mode & ~0o077)
+    except OSError:
+        pass
+
+
 class DB:
-    """Thread-safe wrapper around one SQLite connection."""
+    """Thread-safe wrapper around one SQLite connection. The file and its folder are private to the user."""
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
+        folder = Path(os.path.realpath(path)).parent
+        home = Path(os.path.realpath(Path.home()))
+        if folder != home and folder not in home.parents:  # never the home folder itself (SUNAK_DATA=~ by mistake)
+            make_private(folder)  # closed before the file exists: no window
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.execute("PRAGMA journal_mode = WAL")
         self.conn.executescript(SCHEMA)
+        for suffix in ("", "-wal", "-shm"):  # the journal files hold the same data as the database
+            make_private(path + suffix)
         for table, column, decl in MIGRATIONS:
             cols = [r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")]
             if column not in cols:
