@@ -8,6 +8,7 @@ Format: one section per version, `## [a.b.c] – YYYY-MM-DD`, followed by short 
 
 ### Changed
 - The data folder and the database files (`sunak.db` with its `-wal` and `-shm` files, also those of other profiles) are now readable only by your own user account on Linux and macOS. Other accounts on the same computer can no longer read your chats, API keys or mail settings from the files. Existing installations are tightened on the next start. Nothing changes on Windows (the user profile already protects the folder), for a folder that belongs to someone else or is shared (such as `/tmp`; the database file itself is still made private) or for your home folder. With Docker, a `data/` folder owned by root becomes readable only by root: use `sudo` for backups of `data/`.
+- The test workflow runs on pushes to `main` and `dev` and on pull requests, no longer twice for every commit of a pull request.
 
 ## [1.5.1] – 2026-10-12
 
