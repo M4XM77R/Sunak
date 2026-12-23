@@ -158,7 +158,7 @@ class Reminders:
             return hit[1]
         events, errors = view.calendar_load(now - dt.timedelta(hours=1), now + HORIZON)
         for e in errors:
-            log_rem.debug("Calendar %s not read for reminders: %s", e.get("name") or e.get("source"), e.get("error"))
+            log_rem.warning("Calendar %s not read for reminders: %s", e.get("name") or e.get("source"), e.get("error"))
         with self._lock:
             self._cache[pid] = (time.time(), events)
         return events

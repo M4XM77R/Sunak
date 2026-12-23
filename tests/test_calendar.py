@@ -453,6 +453,15 @@ class CalendarServerTest(unittest.TestCase):
         res = self.range()
         self.assertEqual((res["events"], res["errors"][0]["name"]), ([], "Work"))
 
+    def test_local_address_is_refused_by_default(self):
+        self.call("PUT", "/api/settings", {"calendar_allow_local": False})
+        try:
+            self.assertEqual(self.call("GET", "/api/settings")["calendar_allow_local"], False)
+            err = self.error("POST", "/api/calendar/sources", {"source": {"type": "ics", "url": self.dav_url + "/feed.ics"}})
+            self.assertIn("private network", err[1])
+        finally:
+            self.call("PUT", "/api/settings", {"calendar_allow_local": True})
+
     def test_ics_subscription(self):
         src = self.call("POST", "/api/calendar/sources", {"source": {"type": "ics", "name": "Holidays", "url": self.dav_url + "/feed.ics"}})
         ev, = self.range()["events"]
@@ -579,6 +588,21 @@ class CalendarNetworkTest(unittest.TestCase):
             cal.request("GET", "https://x.example/", "u", "pw")
         self.assertIn("https to http", str(cm.exception))
         self.assertEqual(len(op.requests), 1)
+
+    def test_name_that_does_not_resolve_is_not_called_private(self):
+        def check(url, resolve=None):
+            raise cal.netguard.UnresolvedAddress("cannot resolve")
+        with mock.patch.object(cal.netguard, "check_url", check), mock.patch.object(cal, "LOCAL_ALLOWED", lambda: False):
+            with self.assertRaises(cal.CalendarError) as cm:
+                cal.request("GET", "https://typo.example/")
+        self.assertIn("name is not known", str(cm.exception))
+        self.assertNotIn("private", str(cm.exception))
+
+    def test_href_may_not_downgrade_or_change_port(self):
+        for href in ("http://dav.example/cal/", "https://dav.example:8443/cal/", "https://other.example/cal/"):
+            with self.assertRaises(cal.CalendarError, msg=href):
+                cal._join_trusted("https://dav.example/", href)
+        self.assertEqual(cal._join_trusted("https://dav.example/", "/cal/"), "https://dav.example/cal/")
 
     def test_server_named_hrefs_stay_with_the_party(self):
         root = ET.fromstring('<d:multistatus xmlns:d="DAV:"><d:response><d:href>https://evil.example/cal/</d:href></d:response>'

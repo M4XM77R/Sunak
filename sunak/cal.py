@@ -793,6 +793,7 @@ _PROXY = urllib.request.build_opener(_NoRedirect)
 LOCAL_ALLOWED = lambda: False  # noqa: E731
 
 # Providers that answer from several host names; the login may follow a redirect between hosts of one entry.
+PRIVATE_NETWORK = "This calendar address points into a private network. Only an admin can allow that (Settings, Calendars)"
 TRUSTED_DOMAINS = ("icloud.com", "me.com", "google.com", "googleapis.com", "fastmail.com")
 
 
@@ -828,16 +829,18 @@ def _check_hop(url, previous=None):
     if not _local_ok():
         try:
             netguard.check_url(url)
+        except netguard.UnresolvedAddress:
+            raise CalendarError(f"Cannot reach {parts.netloc}: the name is not known") from None
         except netguard.BlockedAddress:
-            raise CalendarError("This calendar address points into a private network. Only an admin can allow that "
-                                "(Settings, Calendars)") from None
+            raise CalendarError(PRIVATE_NETWORK) from None
 
 
 def _join_trusted(base, href):
     """`href` resolved against `base`; CalendarError when the server names another party (the login must not
     follow it)."""
     url = urllib.parse.urljoin(base, href)
-    if not same_party(urllib.parse.urlsplit(base).hostname, urllib.parse.urlsplit(url).hostname):
+    b, u = urllib.parse.urlsplit(base), urllib.parse.urlsplit(url)
+    if not same_party(b.hostname, u.hostname) or (b.scheme == "https" and u.scheme != "https") or b.port != u.port:
         raise CalendarError("The calendar server pointed to another server; that is not followed")
     return url
 
@@ -897,8 +900,7 @@ def request(method, url, user="", password="", body=None, headers=None, depth=No
             raise CalendarError(f"Calendar server {urllib.parse.urlparse(url).netloc}: HTTP {e.code}") from None  # never the answer's text
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             if isinstance(getattr(e, "reason", None), netguard.BlockedAddress) or isinstance(e, netguard.BlockedAddress):
-                raise CalendarError("This calendar address points into a private network. Only an admin can allow that "
-                                    "(Settings, Calendars)") from None
+                raise CalendarError(PRIVATE_NETWORK) from None
             raise CalendarError(f"Cannot reach {urllib.parse.urlparse(url).netloc}: {_reason(e)}") from None
     raise CalendarError("Too many redirects")
 

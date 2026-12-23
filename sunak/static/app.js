@@ -3024,7 +3024,7 @@ async function loadCalEvents() {
   cal.events = res.events;
   const box = $('#calErrors');
   box.innerHTML = '';
-  for (const err of res.errors) box.append(el('p', { class: 'err small' }, icon('alert'), el('b', { 'data-no-i18n': '' }, err.name || calNameOf(err.source)), `: ${err.error}`));
+  for (const err of res.errors) box.append(el('p', { class: 'err small' }, icon('alert'), el('b', { 'data-no-i18n': '' }, err.name || calNameOf(err.source)), `: ${tr(err.error)}`));
   renderCalGrid();
   renderCalDay();
 }

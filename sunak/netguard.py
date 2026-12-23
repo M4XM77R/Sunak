@@ -22,6 +22,10 @@ class BlockedAddress(urllib.error.URLError):
     """The address points into a private network (or is not a normal web address)."""
 
 
+class UnresolvedAddress(BlockedAddress):
+    """The name could not be looked up (a typo, no network): not a statement about private addresses."""
+
+
 def allow_private():
     """True when SUNAK_ALLOW_PRIVATE_FETCH=1 switches the protection off (for research on an intranet)."""
     return os.environ.get("SUNAK_ALLOW_PRIVATE_FETCH", "").strip().lower() in ("1", "true", "yes", "on")
@@ -68,7 +72,7 @@ def check_url(url, resolve=None):
     except OSError as e:
         if _proxied(url):  # a proxy looks the name up itself (an IP address never gets here)
             return
-        raise BlockedAddress("cannot resolve %s (%s)" % (host, e)) from None
+        raise UnresolvedAddress("cannot resolve %s (%s)" % (host, e)) from None
     ips = {i[4][0] for i in infos}
     if not ips or not all(is_public_ip(ip) for ip in ips):
         raise BlockedAddress("%s is not a public address" % host)
